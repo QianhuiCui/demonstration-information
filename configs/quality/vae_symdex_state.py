@@ -30,10 +30,10 @@ def get_config(config_str="pickObject,s,1,train"):
         "a": {"action": None},
         "sa": {"observation->state": None, "action": None},
     }[config_type]
-    z_dim = {  # per-arm state is 25-dim (EE_POS 3 + EE_ROT6D 6 + HAND_POS 16)
-        "s": 13,
-        "a": 13,
-        "sa": 26,
+    z_dim = {  
+        "s": 9,
+        "a": 9,
+        "sa": 18,
     }[config_type]
     seed = int(seed)
 
