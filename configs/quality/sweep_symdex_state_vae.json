@@ -1,0 +1,7 @@
+{
+    "config": ["configs/quality/vae_symdex_state.py"],
+    "env": ["pickObject", "insertDrawer", "pouring", "threading"],
+    "type": ["s", "a"],
+    "seed": [1, 2, 3],
+    "split": ["all"]
+}
