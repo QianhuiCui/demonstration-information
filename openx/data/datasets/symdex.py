@@ -31,10 +31,12 @@ def _rot6d(flat_rotmat):
     return rmat_to_rot6d(tf.reshape(flat_rotmat, (-1, 3, 3)))
 
 
-def symdex_dataset_transform(ep: Dict, task: str):
+def symdex_dataset_transform(ep: Dict, task: str, shift_action: bool = False):
     s, a = (lambda cfg: (cfg["state_slices"], cfg["action_slices"]))(_load_tasks(task))
     obs = ep["observation"]["state"]
     raw_action = ep["action"]
+    if shift_action:
+        raw_action = tf.concat((raw_action[1:], tf.zeros_like(raw_action[:1])), axis=0)
 
     observation = {
         "image": {"agent": ep["observation"]["image"]},
