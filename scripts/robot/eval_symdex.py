@@ -25,6 +25,36 @@ flags.DEFINE_integer("seed", 0, "Episode i resets the sim with seed+i (same init
 flags.DEFINE_string("out", None, "Optional json file for the metrics.")
 
 
+class EpisodePrinter(gym.Wrapper):
+    """Prints one line per finished episode (scene seed, success, length, reward)."""
+
+    def __init__(self, env, base_seed: int):
+        super().__init__(env)
+        self.ep = -1
+        self.base_seed = base_seed
+        self.n_success = 0
+
+    def reset(self, **kwargs):
+        self.ep += 1
+        self.length, self.reward, self.success = 0, 0.0, False
+        return self.env.reset(**kwargs)
+
+    def step(self, action):
+        obs, reward, terminated, truncated, info = self.env.step(action)
+        self.length += 1
+        self.reward += float(reward)
+        self.success = self.success or bool(info.get("success", False))
+        if terminated or truncated:
+            self.n_success += int(self.success)
+            print(
+                f"[ep {self.ep:3d} | scene {self.base_seed + self.ep}] "
+                f"success={self.success}  length={self.length}  reward={self.reward:.1f}  "
+                f"running success={self.n_success}/{self.ep + 1}",
+                flush=True,
+            )
+        return obs, reward, terminated, truncated, info
+
+
 def main(_):
     tf.config.set_visible_devices([], "GPU")
 
@@ -35,8 +65,8 @@ def main(_):
 
     def make_env():
         env = SymdexClientEnv(task, FLAGS.server_url, base_seed=FLAGS.seed)
-        return wrap_env(
-            env, 
+        env = wrap_env(
+            env,
             structure=structure,
             dataset_statistics=dataset_statistics[task],
             n_obs=dataloader["n_obs"],
@@ -44,6 +74,7 @@ def main(_):
             exec_horizon=config.exec_horizon,
             augment_kwargs=dataloader.get("augment_kwargs", dict()),
         )
+        return EpisodePrinter(env, base_seed=FLAGS.seed)
 
     env = gym.vector.SyncVectorEnv([make_env])
     predict = functools.partial(jax.jit(alg.predict), state)
@@ -51,8 +82,17 @@ def main(_):
 
     summary = {k: float(np.mean(v)) for k, v in metrics.items()}
     summary.update(num_ep=int(len(metrics["success"])), path=os.path.abspath(FLAGS.path), seed=FLAGS.seed)
+    # per-episode results; index i = scene seed FLAGS.seed + i
+    summary["per_episode"] = {
+        "scene_seed": [FLAGS.seed + i for i in range(len(metrics["success"]))],
+        "success": [bool(s) for s in metrics["success"]],
+        "length": [int(l) for l in metrics["length"]],
+        "reward": [float(r) for r in metrics["reward"]],
+    }
+    print("successful scenes:", [FLAGS.seed + i for i, s in enumerate(metrics["success"]) if s])
     print("#########", task, "#########")
-    pprint.pprint(summary)
+    # pprint.pprint(summary)
+    pprint.pprint({k: v for k, v in summary.items() if k != "per_episode"})
     if FLAGS.out:
         with open(FLAGS.out, "w") as f:
             json.dump(summary, f, indent=2)
