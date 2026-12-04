@@ -16,6 +16,8 @@ from core import (
     reduce_coordination,
     role_asymmetry,
     compute_windowed_asym,
+    stage_template,
+    stage_lag,
 )
 
 FLAGS = flags.FLAGS
@@ -29,14 +31,15 @@ flags.DEFINE_integer("window_stride", 5, "Stride between consecutive windows.")
 flags.DEFINE_integer("max_lag", 5, "Max lag (timesteps) for the windowed motion-coupling correlation.")
 flags.DEFINE_string("plot_dir", None, "If set, save windowed plots here.")
 
-KEYS = ["STI", "coord", "asym", "hold_frac", "length"]
-# "ARD", "MRD", "SMP", "STI", "STI_obj", "coupling", "coord", "asym", "hold_frac", "length"
+KEYS = ["STI", "asym", "stage_lag", "length"]
+# "ARD", "MRD", "SMP", "STI", "STI_obj", "coupling", "coord", "asym", "hold_frac", "stage_lag", "length"
 CURVES = {  # curve key -> y-axis label (one panel each)
     "sti": "Windowed STI (%)",
     "asym": "Windowed role asymmetry (%)",
     # "sti_obj": "Windowed object STI (%)",
     # "coupling": "Motion coupling (corr)",
-    "coord": "Coord = STI_obj x coupling (%)",
+    # "coord": "Coord = STI_obj x coupling (%)",
+    "lag": "Windowed stage lag |phi_L - phi_R|"
 }
 
 
@@ -88,6 +91,13 @@ def main(_):
     for task in FLAGS.task:
         task_cfg = _load_task_config(FLAGS.config, task)
         task_dir = os.path.join(FLAGS.data_dir, task)
+        # stage_lag needs the expert template before scoring any episode
+        expert_obs = []
+        for path in sorted(glob.glob(os.path.join(task_dir, "expert", "*.h5"))):
+            with h5py.File(path, "r") as f:
+                expert_obs += [f[k]["offline_data"]["observations"]["policy"][:-1] for k in f.keys()]
+        assert expert_obs, f"B_lag needs expert episodes under {task_dir}/expert"
+        tpl = stage_template(expert_obs, task_cfg)
 
         episode = []
         for split_name, split_dir in _collect_splits(task_dir):
@@ -106,6 +116,8 @@ def main(_):
                         metrics = reduce_metrics(dist, both_moving, len(policy_obs))
                         metrics.update(reduce_coordination(coord))
                         metrics.update(role_asymmetry(policy_obs, task_cfg))
+                        lag = stage_lag(policy_obs, task_cfg, tpl)
+                        metrics["stage_lag"] = lag["stage_lag"]
                         metrics["file"] = os.path.basename(path)
                         metrics["split"] = split_name
                         episode.append(metrics)
@@ -113,6 +125,9 @@ def main(_):
                         _, sti = compute_windowed_sti(dist, both_moving, FLAGS.window_size, FLAGS.window_stride)
                         _, asym = compute_windowed_asym(policy_obs, task_cfg, FLAGS.window_size, FLAGS.window_stride)
                         curves.setdefault(task, {}).setdefault(split_name, []).append(dict(coord, sti=sti, asym=asym))
+                        starts = np.arange(0, len(policy_obs) - min(FLAGS.window_size, len(policy_obs)) + 1, FLAGS.window_stride)
+                        lag_curve = np.array([lag["lag"][s : s + FLAGS.window_size].mean() for s in starts])
+                        curves.setdefault(task, {}).setdefault(split_name, []).append(dict(coord, sti=sti, asym=asym, lag=lag_curve))
 
         assert len(episode) > 0, f"No .h5 files found under {task_dir} (looked in splits: {FLAGS.splits})"
         print(f"\n{task}: {len(episode)} episodes under {task_dir}")

@@ -196,3 +196,54 @@ def reduce_coordination(curves):
         "coupling": curves["coupling"].mean(),
         "coord": curves["coord"].mean(),
     }
+
+
+def _dtw_phase(x, ref):
+    """Task progress (0..1) of each frame of x (T, d) by DTW to ref (N, d)"""
+    cost = np.linalg.norm(x[:, None] - ref[None], axis=-1)  # (T, N)
+    T, N = cost.shape
+    d = np.empty((T, N))
+    d[0] = np.cumsum(cost[0])
+    for i in range(1, T):  # d[i, j] = cost[i, j] + min(d[i-1, j-1], d[i-1, j], d[i, j-1]), row solved via cumulative min
+        a = np.minimum(d[i-1], np.r_[np.inf, d[i-1, :-1]]) 
+        S = np.cumsum(cost[i])
+        d[i] = S + np.minimum.accumulate(a - np.r_[0.0, S[:-1]])
+    i, j, phase = T -1, N - 1, np.zeros(T)
+    while i > 0 or j > 0:  # backtrack; each frame keeps the last template index it is matched to
+        phase[i] = j
+        if i == 0:
+            j -= 1
+        elif j == 0:
+            i -= 1
+        else:
+            k = np.argmin([d[i - 1, j - 1], d[i - 1, j], d[i, j - 1]])
+            i, j = (i - 1, j - 1) if k == 0 else (i - 1, j) if k == 1 else (i, j - 1)
+    return phase / (N - 1)
+
+
+def stage_template(expert_obs, task_cfg, n=50):
+    """Population template from a list of expert episodes: each arm's EE pose (pos + flat rotation),
+    time-normalized to n points and averaged, plus per-feature scales (pos and rot weighted equally)."""
+    tpl = {}
+    for side in ("left", "right"):
+        feats = [np.concatenate([o[:, _slice(task_cfg[side]["ee_pos"])], o[:, _slice(task_cfg[side]["ee_rot"])]], -1)
+                 for o in expert_obs]
+        grid = np.linspace(0, 1, n)
+        tpl[side] = np.mean([np.stack([np.interp(grid, np.linspace(0, 1, len(f)), f[:, d]) for d in range(12)], -1)
+                             for f in feats], 0)
+    allf = np.concatenate([tpl["left"], tpl["right"]])
+    tpl["scale"] = np.r_[np.full(3, allf[:, :3].std(0).mean()), np.full(9, allf[:, 3:].std(0).mean())]
+    return tpl
+
+
+def stage_lag(policy_obs, task_cfg, tpl):
+    """stage_lag = mean |phi_L - phi_R|: how far apart the two arms are in task progress, as a fraction of the task
+    (0 = arms in step). Each arm's progress phi comes from DTW of that arm alone to its own template, so only
+    the timing difference between the arms enters. Also returns the per-frame lag for windowed curves."""
+    phi = {}
+    for side in ("left", "right"):
+        x = np.concatenate([policy_obs[:, _slice(task_cfg[side]["ee_pos"])],
+                            policy_obs[:, _slice(task_cfg[side]["ee_rot"])]], -1)
+        phi[side] = _dtw_phase(x / tpl["scale"], tpl[side] / tpl["scale"])
+    lag = np.abs(phi["left"] - phi["right"])
+    return {"stage_lag": lag.mean(), "lag": lag}
