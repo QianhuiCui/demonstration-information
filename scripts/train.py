@@ -282,6 +282,12 @@ def main(_):
                         info = jitted_val_step(state, batch, val_rng)
                         for k, v in info.items():
                             val_metrics[prefix + "/" + k].append(v)
+                # Sampled-action error on training batches (no held-out val split is configured)
+                probe_rng = jax.random.fold_in(rng, 7919)
+                for j in range(FLAGS.config.get("train_probe_steps", 0)):
+                    info = jitted_val_step(state, next(train_iterator), jax.random.fold_in(probe_rng, j))
+                    for k, v in info.items():
+                        val_metrics["train_probe/" + k].append(v)
 
             logger.update(val_metrics, prefix="val")
             logger.dump(step=step, prefix="val")

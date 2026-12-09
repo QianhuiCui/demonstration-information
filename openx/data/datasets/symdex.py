@@ -31,7 +31,7 @@ def _rot6d(flat_rotmat):
     return rmat_to_rot6d(tf.reshape(flat_rotmat, (-1, 3, 3)))
 
 
-def symdex_dataset_transform(ep: Dict, task: str, shift_action: bool = False):
+def symdex_dataset_transform(ep: Dict, task: str, shift_action: bool = False):  # rename everything into standard keys
     s, a = (lambda cfg: (cfg["state_slices"], cfg["action_slices"]))(_load_tasks(task))
     obs = ep["observation"]["state"]
     raw_action = ep["action"]

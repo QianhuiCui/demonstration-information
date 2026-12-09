@@ -40,7 +40,7 @@ class DDPMActionHead(core.ActionHead):
         pred = self.action_proj(self.model(obs, action=action, time=time, train=train))
         return jnp.reshape(pred, action.shape)
 
-    def loss(self, obs: jax.Array, action: jax.Array, train: bool = True):
+    def loss(self, obs: jax.Array, action: jax.Array, train: bool = True, return_details: bool = False):
         # handle rng creation
         time_key, noise_key = jax.random.split(self.make_rng("dropout"))
         b = action.shape[0]
@@ -69,7 +69,11 @@ class DDPMActionHead(core.ActionHead):
         # Run the network
         pred = self(obs=obs, action=noisy_action, time=time, train=train)  # (N, B, T, D)
         pred = jnp.reshape(pred, (self.num_noise_samples, b, self.action_horizon, self.action_dim))
-        return jnp.square(pred - noise).sum(axis=-1).mean(axis=0)  # (N, B, T, D) --> (B, T)
+        err = jnp.square(pred - noise)  # (N, B, T, D)
+        loss = err.sum(axis=-1).mean(axis=0)  # (N, B, T, D) --> (B, T)
+        if return_details:
+            return loss, err.mean(axis=0)  # (B, T, D), per-dim error averaged over noise samples
+        return loss
 
     def predict(self, obs: jax.Array, train: bool = True):
         """

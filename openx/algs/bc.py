@@ -29,6 +29,10 @@ class BehaviorCloningModel(nn.Module):
         obs = self.observation_encoder(batch, train=train)
         return self.action_head.loss(obs, batch["action"], train=train)
 
+    def loss_with_details(self, batch, train: bool = True):
+        obs = self.observation_encoder(batch, train=train)
+        return self.action_head.loss(obs, batch["action"], train=train, return_details=True)
+
     def loss_and_prediction(self, batch, train: bool = True, **kwargs):
         obs = self.observation_encoder(batch)
         loss = self.action_head.loss(obs, batch["action"], train=train)
@@ -42,8 +46,11 @@ class BehaviorCloningModel(nn.Module):
 
 
 class BehaviorCloning(Algorithm):
-    def __init__(self, observation_encoder: nn.Module, action_head: nn.Module):
+    def __init__(self, observation_encoder: nn.Module, action_head: nn.Module, action_groups: dict | None = None):
         self.model = BehaviorCloningModel(observation_encoder, action_head)
+        # {name: (start, end)} slices of the action dim. Names must start with "left" / "right".
+        # Setting this enables per-group logging (requires an action head with `return_details`, e.g. DDPM).
+        self.action_groups = None if action_groups is None else {k: tuple(v) for k, v in action_groups.items()}
 
     def init(self, batch, tx: optax.GradientTransformation, rng: jax.Array) -> train_state.TrainState:
         """
@@ -61,15 +68,25 @@ class BehaviorCloning(Algorithm):
         The main train step function. This should return a dictionary of metrics.
         """
         params_rng, dropout_rng = jax.random.split(rng)
+        rngs = dict(params=params_rng, dropout=dropout_rng)
+        detailed = self.action_groups is not None
+        denom = jnp.clip(jnp.mean(batch["mask"]), a_min=1e-5, a_max=None)
 
         def _loss(params):
-            loss = state.apply_fn(params, batch, rngs=dict(params=params_rng, dropout=dropout_rng), train=True)
+            if detailed:
+                loss, err = self.model.apply(params, batch, rngs=rngs, train=True, method="loss_with_details")
+            else:
+                loss, err = state.apply_fn(params, batch, rngs=rngs, train=True), None
             loss = loss * batch["mask"]
-            return jnp.mean(loss) / jnp.clip(jnp.mean(batch["mask"]), a_min=1e-5, a_max=None)
+            return jnp.mean(loss) / denom, err
 
-        loss, grads = jax.value_and_grad(_loss)(state.params)
+        (loss, err), grads = jax.value_and_grad(_loss, has_aux=True)(state.params)
         new_state = state.apply_gradients(grads=grads)
-        info = dict(loss=loss)
+        info = dict(loss=loss, grad_norm=optax.global_norm(grads))
+        if detailed:
+            err = jax.lax.stop_gradient(err)  # (B, T, D)
+            for name, (lo, hi) in self.action_groups.items():
+                info[f"loss_group/{name}"] = jnp.mean(batch["mask"] * err[..., lo:hi].sum(-1)) / denom
         return new_state, info
 
     def val_step(self, state: train_state.TrainState, batch: Dict, rng: jax.Array) -> Dict[str, jax.Array]:
@@ -84,11 +101,18 @@ class BehaviorCloning(Algorithm):
             train=False,
             method="loss_and_prediction",
         )
-        loss = loss * batch["mask"]
-        loss = jnp.mean(loss) / jnp.clip(jnp.mean(batch["mask"]), a_min=1e-5, a_max=None)
-        mse = batch["mask"] * jnp.square(pred - batch["action"]).sum(axis=-1)
-        mse = jnp.mean(mse) / jnp.clip(jnp.mean(batch["mask"]), a_min=1e-5, a_max=None)
-        return dict(loss=loss, mse=mse)
+        denom = jnp.clip(jnp.mean(batch["mask"]), a_min=1e-5, a_max=None)
+        loss = jnp.mean(loss * batch["mask"]) / denom
+        sq = jnp.square(pred - batch["action"])  # (B, T, D)
+        mse = jnp.mean(batch["mask"] * sq.sum(-1)) / denom
+        info = dict(loss=loss, mse=mse)
+        if self.action_groups is not None:
+            for side in ("left", "right"):
+                side_sq = sum(
+                    sq[..., lo:hi].sum(-1) for name, (lo, hi) in self.action_groups.items() if name.startswith(side)
+                )
+                info[f"mse_{side}"] = jnp.mean(batch["mask"] * side_sq) / denom
+        return info
 
     def predict(self, state: train_state.TrainState, batch: Dict, rng: jax.Array, **kwargs) -> Any:
         params_rng, dropout_rng = jax.random.split(rng)

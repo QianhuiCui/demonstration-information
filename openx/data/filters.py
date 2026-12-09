@@ -69,7 +69,7 @@ def filter_by_topk(deminf_path, k, coord_path=None, num_stages=2, attr="ep_idx")
     else:
         with tf.io.gfile.GFile(coord_path, "rb") as f:
             coord = pickle.load(f)[attr]
-        pool = ranked[: num_stages * k]
+        pool = ranked[: int(num_stages * k)]
         missing = [e for e in pool if e not in coord]
         assert not missing, f"{len(missing)} episodes have no S_coord score"
         keys = sorted(pool, key=lambda e: coord[e], reverse=True)[:k]

@@ -1,7 +1,7 @@
 # Diffusion Policy on symdex with S_DemInf / S_DemInf->S_coord top-K filtering.
 #   config_str = "task,method,K,seed"
 #   method: "deminf"        -> top-K by S_DemInf
-#           "deminf_coord"  -> top-2K by S_DemInf, then top-K by S_coord
+#           "deminf_coord"  -> top-1.5K by S_DemInf, then top-K by S_coord
 #           "random"        -> K episodes uniformly at random (seeded by `seed`)
 import os
 
@@ -30,16 +30,17 @@ def get_config(config_str="pickObject,deminf,100,1"):
     assert method in ["deminf", "deminf_coord", "random"]
     k, seed = int(k), int(seed)
 
-    deminf_path = os.path.join(SCORE_ROOT, task, DEMINF_SCORE, task + ".pkl")
-    coord_path = os.path.join(SCORE_ROOT, task, COORD_SCORE, task + ".pkl") if method == "deminf_coord" else None
+    score_seed = "seed_" + str(((seed - 1) % 3) + 1)  # map seeds 1,2,3 -> seed_1, seed_2, seed_3
+    deminf_path = os.path.join(SCORE_ROOT, task, score_seed, DEMINF_SCORE, task + ".pkl")
+    coord_path = os.path.join(SCORE_ROOT, task, score_seed, COORD_SCORE, task + ".pkl") if method == "deminf_coord" else None
     if method == "random":
         train_filter = ModuleSpec.create(filter_random_k, deminf_path, k, seed)
     elif method == "deminf":
         train_filter = ModuleSpec.create(filter_by_topk, deminf_path, k)
     elif method == "deminf_coord":
-        train_filter = ModuleSpec.create(filter_by_topk, deminf_path, k, coord_path=coord_path, num_stages=2)
+        train_filter = ModuleSpec.create(filter_by_topk, deminf_path, k, coord_path=coord_path, num_stages=1.5)
 
-    structure = {
+    structure = {  # description of data, which fields to keep and how to normalize each one.
         "observation": {
             "state": {
                 StateEncoding.EE_POS: NormalizationType.GAUSSIAN,
@@ -57,7 +58,7 @@ def get_config(config_str="pickObject,deminf,100,1"):
         },
     }
 
-    dataloader = dict(  # how training samples are prepared before reaching the model
+    dataloader = dict(  # build tf.data pipeline turning raw episodes into normalized, chunked, shuffled, augmented batches
         datasets={
             task: dict(
                 path=f"/home/qianhui/deminf/symdex_rlds/sym_dex/{task}/1.0.0",
@@ -76,7 +77,7 @@ def get_config(config_str="pickObject,deminf,100,1"):
         prefetch=tf.data.AUTOTUNE,
     )
 
-    alg = ModuleSpec.create(
+    alg = ModuleSpec.create(  # define encoders
         BehaviorCloning,
         observation_encoder=ModuleSpec.create(
             MultiEncoder,
@@ -99,12 +100,22 @@ def get_config(config_str="pickObject,deminf,100,1"):
             action_dim=44, 
             action_horizon=16,
             num_noise_samples=4,
-        )
+        ),
+        action_groups={
+            "left_hand": (0, 16),
+            "right_hand": (16, 32),
+            "left_arm": (32, 38),
+            "right_arm": (38, 44),
+        },
     )
 
     lr_schedule = ModuleSpec.create(
         optax.warmup_cosine_decay_schedule, 
-        init_value=1e-6, peak_value=1e-4, warmup_steps=1000, decay_steps=200000, end_value=1e-6,
+        init_value=1e-6, 
+        peak_value=1e-4, 
+        warmup_steps=1000, 
+        decay_steps=200000, 
+        end_value=1e-6,
     )
     optimizer = ModuleSpec.create(optax.adamw, weight_decay=1e-5)
 
@@ -122,5 +133,6 @@ def get_config(config_str="pickObject,deminf,100,1"):
             val_steps=25,
             exec_horizon=8,
             seed=seed,
+            train_probe_steps=4,
         )
     )
