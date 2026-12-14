@@ -110,6 +110,12 @@ def main(_):
 
         rng = jax.random.key(FLAGS.seed)
         z_obs, z_action, attrs = _encode(ds, obs_alg, obs_state, action_alg, action_state, rng)
+        # Break exact ties (identical start poses -> identical latents -> kNN radius 0 -> digamma(0) = NaN).
+        # 1e-6 * std is far below real inter-frame distances (~1e-4) but above float32 resolution.
+        jitter_rs = np.random.RandomState(FLAGS.seed + 12345)
+        z_obs = z_obs + (1e-6 * z_obs.std(0) * jitter_rs.standard_normal(z_obs.shape)).astype(z_obs.dtype)
+        z_action = z_action + (1e-6 * z_action.std(0) * jitter_rs.standard_normal(z_action.shape)).astype(z_action.dtype)
+
         ep_idx = attrs["ep_idx"]
         t = _timesteps(ep_idx)
         n = len(ep_idx)
