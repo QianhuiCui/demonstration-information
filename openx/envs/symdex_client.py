@@ -26,13 +26,15 @@ def _span(b):
 
 
 class SymdexClientEnv(gym.Env):
-    def __init__(self, task: str, server_url: str = "http://127.0.0.1:5555", base_seed: int = 0, timeout: float = 300.0):
+    def __init__(self, task: str, server_url: str = "http://127.0.0.1:5555", base_seed: int = 0,
+                 timeout: float = 300.0, shutdown_server: bool = False):
         super().__init__()
         cfg = _load_tasks(task)
         self.task = task
         self.url = server_url.rstrip("/")
         self.timeout = timeout
         self.next_seed = base_seed
+        self.shutdown_server = shutdown_server
         self.session = requests.Session()
 
         self.action = cfg["action_slices"]
@@ -116,4 +118,12 @@ class SymdexClientEnv(gym.Env):
             bool(resp["truncated"]),
             {"success": bool(resp["success"])},
         )
-    
+
+    def close(self):
+        if self.shutdown_server:
+            try:
+                self._post("shutdown", {"shutdown": 1})
+            except requests.exceptions.RequestException:
+                pass  # server already gone
+            self.shutdown_server = False  # only once
+        self.session.close()

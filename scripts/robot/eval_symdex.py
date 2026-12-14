@@ -23,6 +23,7 @@ flags.DEFINE_string("server_url", "http://127.0.0.1:5555", "URL of policy_eval_s
 flags.DEFINE_integer("num_ep", 50, "Number of evaluation episodes.")
 flags.DEFINE_integer("seed", 0, "Episode i resets the sim with seed+i (same initial states across policies).")
 flags.DEFINE_string("out", None, "Optional json file for the metrics.")
+flags.DEFINE_bool("shutdown_server", True, "Stop the Isaac Lab server after the last episode.")
 
 
 class EpisodePrinter(gym.Wrapper):
@@ -64,7 +65,7 @@ def main(_):
     dataloader = config.dataloader.to_dict()
 
     def make_env():
-        env = SymdexClientEnv(task, FLAGS.server_url, base_seed=FLAGS.seed)
+        env = SymdexClientEnv(task, FLAGS.server_url, base_seed=FLAGS.seed, shutdown_server=FLAGS.shutdown_server)
         env = wrap_env(
             env,
             structure=structure,
@@ -78,7 +79,12 @@ def main(_):
 
     env = gym.vector.SyncVectorEnv([make_env])
     predict = functools.partial(jax.jit(alg.predict), state)
-    metrics = eval_policy(env, predict, jax.random.PRNGKey(FLAGS.seed), num_ep=FLAGS.num_ep)
+    try:
+        metrics = eval_policy(env, predict, jax.random.PRNGKey(FLAGS.seed), num_ep=FLAGS.num_ep)
+    finally:
+        env.close()  # SyncVectorEnv -> wrappers -> SymdexClientEnv.close -> POST /shutdown
+
+    # metrics = eval_policy(env, predict, jax.random.PRNGKey(FLAGS.seed), num_ep=FLAGS.num_ep)
 
     summary = {k: float(np.mean(v)) for k, v in metrics.items()}
     summary.update(num_ep=int(len(metrics["success"])), path=os.path.abspath(FLAGS.path), seed=FLAGS.seed)
