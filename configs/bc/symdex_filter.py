@@ -21,6 +21,7 @@ from openx.networks.core import Concatenate, MultiEncoder
 from openx.utils.spec import ModuleSpec
 
 SCORE_ROOT = "/home/qianhui/deminf/symdex_scores"
+NUM_EPISODES = {"threading": 241, "pouring": 241, "pickObject": 240, "insertDrawer": 240}
 DEMINF_SCORE = "ksg"
 COORD_SCORE = "scoord_raw"
 
@@ -34,7 +35,7 @@ def get_config(config_str="pickObject,deminf,100,1"):
     deminf_path = os.path.join(SCORE_ROOT, task, score_seed, DEMINF_SCORE, task + ".pkl")
     coord_path = os.path.join(SCORE_ROOT, task, score_seed, COORD_SCORE, task + ".pkl") if method == "deminf_coord" else None
     if method == "random":
-        train_filter = ModuleSpec.create(filter_random_k, deminf_path, k, seed)
+        train_filter = ModuleSpec.create(filter_random_k, NUM_EPISODES[task], k, seed)
     elif method == "deminf":
         train_filter = ModuleSpec.create(filter_by_topk, deminf_path, k)
     elif method == "deminf_coord":
@@ -68,8 +69,8 @@ def get_config(config_str="pickObject,deminf,100,1"):
             )
         },
         n_obs=2, 
-        n_action=16, 
-        augment_kwargs=dict(scale_range=(0.85, 1.0), aspect_ratio_range=(0.9, 1.1)),
+        n_action=16,  # match action_horizon in alg.action_head
+        augment_kwargs=dict(scale_range=(0.85, 1.0), aspect_ratio_range=(0.9, 1.1)),  # img random crop + slight squish/stretch
         shuffle_size=100000,
         batch_size=256,
         recompute_statistics=False,
@@ -86,7 +87,8 @@ def get_config(config_str="pickObject,deminf,100,1"):
             "observation->state": None,
             },
             trunk=ModuleSpec.create(
-                Concatenate, model=ModuleSpec.create(MLP, [1024, 512, 512], activate_final=False), flatten_time=True
+                Concatenate, model=ModuleSpec.create(MLP, [1024, 512, 512], activate_final=False), 
+                flatten_time=True
             ),
         ),
         action_head=ModuleSpec.create(
